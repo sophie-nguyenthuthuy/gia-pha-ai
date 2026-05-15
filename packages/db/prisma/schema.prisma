@@ -1,0 +1,624 @@
+// ╔══════════════════════════════════════════════════════════════════════════╗
+// ║   Gia Phả AI — Prisma schema                                             ║
+// ║                                                                          ║
+// ║   The core of the product. A few non-obvious modelling choices:          ║
+// ║                                                                          ║
+// ║   (1) Multi-tenant by clan. Every row carries clanId. Row-level          ║
+// ║       security is enforced in app code (NestJS guard) + Postgres RLS     ║
+// ║       policies in migrations/20260101_rls.sql.                           ║
+// ║                                                                          ║
+// ║   (2) Person names are decomposed (Vietnamese names are NOT just         ║
+// ║       given + surname). Six fields: surname, lineageMid (tên đệm         ║
+// ║       chỉ chi — "Phúc" in "Nguyễn Phúc"), generationalMid (tên đệm       ║
+// ║       theo đời), givenName (tên chính), birthName (tên huý — kiêng       ║
+// ║       sau khi mất), posthumousName (tên hèm — dùng cúng giỗ).            ║
+// ║                                                                          ║
+// ║   (3) Every fact (birthday, parent, marriage…) tracks a Certainty        ║
+// ║       enum and links to ≥1 Source. Gia phả tranh chấp được; nguồn        ║
+// ║       phải minh bạch.                                                    ║
+// ║                                                                          ║
+// ║   (4) The genealogical tree uses Postgres `ltree` (lineagePath).         ║
+// ║       Prisma doesn't have a native `ltree` scalar, so we declare         ║
+// ║       String + `@db.Unsupported("ltree")` and query it via raw SQL       ║
+// ║       in the repository layer.                                           ║
+// ║                                                                          ║
+// ║   (5) Calendars: every date is stored TWICE — solar (Gregorian) and      ║
+// ║       lunar (âm lịch). Many entries in old sổ họ are recorded as         ║
+// ║       "Tự Đức năm thứ 22, tháng Giêng, ngày 15" — we keep the raw        ║
+// ║       text in `dateRaw` and the resolved pair in `dateSolar` /           ║
+// ║       `dateLunar`. If only one is known, the other is NULL.              ║
+// ║                                                                          ║
+// ║   (6) PDPD compliance — ConsentRecord links a living Person to an       ║
+// ║       explicit consent event. No consent → field hidden from public      ║
+// ║       views (see DTOs in apps/api).                                      ║
+// ╚══════════════════════════════════════════════════════════════════════════╝
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions", "fullTextSearchPostgres"]
+}
+
+datasource db {
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  extensions = [pg_trgm, ltree, unaccent, uuidOssp(map: "uuid-ossp")]
+}
+
+// ─── Tenant / Identity ───────────────────────────────────────────────────────
+
+model ClanCouncil {
+  id          String   @id @default(uuid()) @db.Uuid
+  // "Hội đồng gia tộc Nguyễn Phúc — Huế"
+  name        String
+  // Slug ổn định cho URL/subdomain, vd: "nguyen-phuc-hue"
+  slug        String   @unique
+  // Vùng gốc dòng họ (tỉnh/huyện hiện tại), giúp ML matcher ưu tiên
+  originProvinceCode String?
+  originDistrictCode String?
+  // Plan: trial / standard / heritage
+  plan        String   @default("trial")
+  contactEmail String?
+  contactPhone String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  archivedAt  DateTime?
+
+  clans         Clan[]
+  users         User[]
+  publications  Publication[]
+  auditLogs     AuditLog[]
+
+  @@index([slug])
+}
+
+model User {
+  id          String   @id @default(uuid()) @db.Uuid
+  councilId   String   @db.Uuid
+  council     ClanCouncil @relation(fields: [councilId], references: [id], onDelete: Cascade)
+
+  email       String?
+  phone       String?
+  // Hash bcrypt; OIDC users may not have one
+  passwordHash String?
+  // VNeID sub khi đăng nhập qua VNeID
+  vneidSub    String?  @unique
+
+  fullName    String
+  role        UserRole @default(MEMBER)
+
+  // Liên kết "user là cháu chắt cụ X" — optional, để map đóng góp
+  personId    String?  @db.Uuid
+  person      Person?  @relation(fields: [personId], references: [id])
+
+  createdAt   DateTime @default(now())
+  lastLoginAt DateTime?
+
+  sessions       Session[]
+  contributions  Contribution[]
+
+  @@unique([councilId, email])
+  @@unique([councilId, phone])
+  @@index([councilId])
+}
+
+enum UserRole {
+  // Trưởng họ / chủ tịch hội đồng — full quyền
+  TRUONG_HO
+  // Thành viên hội đồng duyệt đóng góp
+  COUNCIL
+  // Người dòng họ có thể đề xuất / sửa
+  MEMBER
+  // Khách / cháu con chưa xác thực
+  GUEST
+  // Operator (chúng tôi) — chỉ cho support
+  OPERATOR
+}
+
+model Session {
+  id           String   @id @default(uuid()) @db.Uuid
+  userId       String   @db.Uuid
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refreshHash  String
+  userAgent    String?
+  ip           String?
+  createdAt    DateTime @default(now())
+  expiresAt    DateTime
+  revokedAt    DateTime?
+
+  @@index([userId])
+}
+
+// ─── Clan & lineage structure ────────────────────────────────────────────────
+
+model Clan {
+  id          String   @id @default(uuid()) @db.Uuid
+  councilId   String   @db.Uuid
+  council     ClanCouncil @relation(fields: [councilId], references: [id], onDelete: Cascade)
+
+  // Họ + tên đệm chỉ chi: "Nguyễn Phúc", "Lê Sỹ", "Trần Đình"
+  surname        String
+  lineageMid     String?
+
+  // "Đại tôn" hay "Chi giáp/ất/bính…" — chỉ trong cùng councilId
+  branchName     String?
+  // Thuỷ tổ — root person của cây
+  founderPersonId String? @db.Uuid @unique
+  founderPerson   Person? @relation("ClanFounder", fields: [founderPersonId], references: [id])
+
+  // Ghi chú lịch sử (gốc gác, di cư, dã sử)
+  historyNotes   String?
+
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  persons        Person[] @relation("PersonInClan")
+  marriages      Marriage[]
+  sources        Source[]
+
+  @@unique([councilId, surname, lineageMid, branchName])
+  @@index([councilId])
+}
+
+// ─── Person — the heart of gia phả ───────────────────────────────────────────
+
+model Person {
+  id          String   @id @default(uuid()) @db.Uuid
+  councilId   String   @db.Uuid
+  clanId      String   @db.Uuid
+  clan        Clan     @relation("PersonInClan", fields: [clanId], references: [id], onDelete: Restrict)
+  foundedClan Clan?    @relation("ClanFounder")
+
+  // ── Names (xem lý do (2) trong header schema) ────────────────────────────
+  surname           String              // Họ — "Nguyễn"
+  lineageMid        String?             // Tên đệm chỉ chi — "Phúc"
+  generationalMid   String?             // Tên đệm theo đời — "Văn", "Thị", "Đức"
+  givenName         String              // Tên chính — "An"
+  birthName         String?             // Tên huý — kiêng sau khi cụ mất
+  posthumousName    String?             // Tên hèm — dùng cúng giỗ
+  // Tên đầy đủ chuẩn hoá (lower, no diacritics) cho search
+  fullNameNormalized String
+
+  // ── Demographics ─────────────────────────────────────────────────────────
+  sex               Sex
+  // Thứ tự sinh trong gia đình (1 = cả). Quan trọng cho gia phả truyền thống.
+  birthOrder        Int?
+
+  // ── Dates (xem lý do (5)) ────────────────────────────────────────────────
+  birthDateRaw      String?
+  birthDateSolar    DateTime? @db.Date
+  birthDateLunar    String?   // "ÂL 1872-01-15"
+  birthCertainty    Certainty @default(SUSPECTED)
+
+  deathDateRaw      String?
+  deathDateSolar    DateTime? @db.Date
+  deathDateLunar    String?
+  deathCertainty    Certainty @default(UNKNOWN)
+
+  // ── Geography (tỉnh/xã theo bản đồ hành chính sau sáp nhập 2025) ────────
+  birthPlaceRaw     String?
+  birthProvinceCode String?
+  birthDistrictCode String?
+  birthWardCode     String?
+
+  deathPlaceRaw     String?
+  buriedPlaceRaw    String?
+  // Toạ độ mộ — khi có ảnh bia có GPS
+  buriedLat         Decimal?  @db.Decimal(9, 6)
+  buriedLng         Decimal?  @db.Decimal(9, 6)
+
+  // ── Lineage tree (xem lý do (4)) ─────────────────────────────────────────
+  // Cha (huyết thống). Một người luôn có ≤ 1 cha trong cây phả hệ.
+  fatherId          String? @db.Uuid
+  father            Person? @relation("Father", fields: [fatherId], references: [id], onDelete: SetNull)
+  childrenOfFather  Person[] @relation("Father")
+  // Mẹ ruột — bắt buộc tách khỏi cha vì đa thê
+  motherId          String? @db.Uuid
+  mother            Person? @relation("Mother", fields: [motherId], references: [id], onDelete: SetNull)
+  childrenOfMother  Person[] @relation("Mother")
+  // Đời thứ N trong chi (1-indexed); auto-derived nhưng cache để query nhanh
+  generation        Int?
+  // ltree path từ thuỷ tổ — vd: "1.3.7.2" = con thứ 2 của con thứ 7 của con thứ 3 của thuỷ tổ
+  lineagePath       String? @db.Unsupported("ltree")
+
+  // ── Roles, professions, posthumous titles ────────────────────────────────
+  // "Tiến sĩ Tự Đức năm 1875", "Tri phủ phủ X", "Liệt sĩ chống Pháp"…
+  titles            String[] @default([])
+  // Phong thuỵ, ban tặng (Quốc công, Hầu, Bá…) — nhiều hoàng tộc/quan lại cần
+  noblesseTitles    String[] @default([])
+  // Free-text tiểu sử
+  biography         String?
+
+  // ── Living / privacy ─────────────────────────────────────────────────────
+  isLiving          Boolean  @default(false)
+  // Bắt buộc consent nếu isLiving = true để hiện thông tin trong app
+  consentId         String?  @db.Uuid
+  consent           ConsentRecord? @relation(fields: [consentId], references: [id])
+
+  // ── Soft delete ──────────────────────────────────────────────────────────
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  deletedAt         DateTime?
+
+  // ── Relations ────────────────────────────────────────────────────────────
+  marriagesAsHusband Marriage[] @relation("Husband")
+  marriagesAsWife    Marriage[] @relation("Wife")
+  factSources        PersonFactSource[]
+  photos             PersonPhoto[]
+  contributions      Contribution[]
+  users              User[]
+
+  @@index([councilId])
+  @@index([clanId])
+  @@index([fullNameNormalized])
+  @@index([surname, lineageMid, givenName])
+  @@index([fatherId])
+  @@index([motherId])
+  // GIN index trên ltree (sẽ thêm raw trong migration)
+}
+
+enum Sex {
+  MALE
+  FEMALE
+  UNKNOWN
+}
+
+enum Certainty {
+  // Có nguồn rõ ràng (sổ họ, bia, giấy khai sinh) và đối chiếu nhau
+  CONFIRMED
+  // Có 1 nguồn nhưng chưa đối chiếu
+  PROBABLE
+  // Suy luận từ ngữ cảnh (vd. dựa vào thứ tự sinh + đời)
+  SUSPECTED
+  // Truyền miệng, chưa xác minh
+  ORAL_ONLY
+  UNKNOWN
+}
+
+// ─── Marriage ────────────────────────────────────────────────────────────────
+// Tách khỏi Person vì:
+//   - Một cụ ông có thể có vợ chính, vợ thứ, vợ kế (đa thê thời phong kiến).
+//   - Cần lưu thứ tự cưới, ngày cưới, ngày li hôn / ngày vợ mất.
+//   - Con của mỗi cuộc hôn nhân có thể khác chi mẹ.
+
+model Marriage {
+  id          String   @id @default(uuid()) @db.Uuid
+  councilId   String   @db.Uuid
+  clanId      String   @db.Uuid
+  clan        Clan     @relation(fields: [clanId], references: [id], onDelete: Restrict)
+
+  husbandId   String   @db.Uuid
+  husband     Person   @relation("Husband", fields: [husbandId], references: [id], onDelete: Restrict)
+  wifeId      String   @db.Uuid
+  wife        Person   @relation("Wife", fields: [wifeId], references: [id], onDelete: Restrict)
+
+  // 1 = vợ chính / chính thất; 2,3,… = thứ thất / kế thất
+  wifeOrder       Int      @default(1)
+  marriedDateRaw  String?
+  marriedDateSolar DateTime? @db.Date
+  endedDateRaw    String?
+  endedDateSolar  DateTime? @db.Date
+  endedReason     MarriageEndReason?
+  certainty       Certainty @default(PROBABLE)
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([husbandId, wifeId])
+  @@index([clanId])
+}
+
+enum MarriageEndReason {
+  DEATH_OF_HUSBAND
+  DEATH_OF_WIFE
+  DIVORCE
+  SEPARATION
+  UNKNOWN
+}
+
+// ─── Sources — every fact must cite a source ─────────────────────────────────
+
+model Source {
+  id          String     @id @default(uuid()) @db.Uuid
+  councilId   String     @db.Uuid
+  clanId      String?    @db.Uuid
+  clan        Clan?      @relation(fields: [clanId], references: [id], onDelete: SetNull)
+
+  kind        SourceKind
+  title       String     // "Sổ họ Nguyễn Phúc tộc — Huế, chép tay 1923"
+  description String?
+  // Người chép / khắc (nếu biết): "Cụ Nguyễn Phúc Bửu Long chép 1923"
+  recordedBy  String?
+  recordedAt  String?    // Năm chép, có thể là âm lịch raw
+
+  // S3 keys (nguyên gốc + bản đã enhance)
+  originalS3Key  String?
+  enhancedS3Key  String?
+  mimeType       String?
+
+  // Bia mộ → có GPS
+  capturedLat    Decimal? @db.Decimal(9, 6)
+  capturedLng    Decimal? @db.Decimal(9, 6)
+  capturedAt     DateTime?
+
+  // Ngữ cảnh phỏng vấn (audio)
+  intervieweeName String?
+  intervieweeAge  Int?
+
+  createdAt   DateTime @default(now())
+
+  pages          SourcePage[]
+  ocrDocuments   OcrDocument[]
+  factSources    PersonFactSource[]
+
+  @@index([councilId])
+  @@index([clanId])
+  @@index([kind])
+}
+
+enum SourceKind {
+  // Sổ họ chép tay (chính tài liệu)
+  CLAN_BOOK
+  // Bia mộ (đá / xi măng), kèm GPS
+  GRAVE_STONE
+  // Hoành phi câu đối ở từ đường / nhà thờ họ
+  HOANH_PHI_CAU_DOI
+  // Sắc phong vua ban (di sản)
+  SAC_PHONG
+  // Giấy khai sinh / khai tử nhà nước
+  CIVIL_RECORD
+  // Phỏng vấn audio người già
+  ORAL_INTERVIEW
+  // Ảnh chân dung / ảnh thờ
+  PHOTO
+  // Tài liệu khác (báo cũ, gia phả họ khác đề cập…)
+  OTHER
+}
+
+// Một sổ họ có nhiều trang, mỗi trang là 1 ảnh — OCR theo trang.
+model SourcePage {
+  id          String   @id @default(uuid()) @db.Uuid
+  sourceId    String   @db.Uuid
+  source      Source   @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  pageNumber  Int
+  s3Key       String
+  width       Int?
+  height      Int?
+  createdAt   DateTime @default(now())
+
+  ocrDocuments OcrDocument[]
+
+  @@unique([sourceId, pageNumber])
+}
+
+model PersonPhoto {
+  id        String  @id @default(uuid()) @db.Uuid
+  personId  String  @db.Uuid
+  person    Person  @relation(fields: [personId], references: [id], onDelete: Cascade)
+  s3Key     String
+  caption   String?
+  // "altar" = ảnh thờ, "portrait" = chân dung, "group" = ảnh tập thể
+  kind      String  @default("portrait")
+  createdAt DateTime @default(now())
+
+  @@index([personId])
+}
+
+// Mỗi field trên Person/Marriage có thể được "support by" nhiều Source.
+// PersonFactSource là bảng pivot M-N kèm fact descriptor.
+model PersonFactSource {
+  id        String   @id @default(uuid()) @db.Uuid
+  personId  String   @db.Uuid
+  person    Person   @relation(fields: [personId], references: [id], onDelete: Cascade)
+  sourceId  String   @db.Uuid
+  source    Source   @relation(fields: [sourceId], references: [id], onDelete: Restrict)
+
+  // "birthDate", "deathDate", "fatherId", "marriage:<marriageId>"…
+  factKey   String
+  // Trích đoạn nguồn (chữ Hán hoặc Quốc Ngữ)
+  excerpt   String?
+  // Trang nguồn (nếu là sổ họ nhiều trang)
+  pageRef   String?
+  // Liên kết tới OcrRegion để click highlight được trên web viewer
+  ocrRegionId String? @db.Uuid
+
+  createdAt DateTime @default(now())
+
+  @@unique([personId, factKey, sourceId])
+  @@index([sourceId])
+}
+
+// ─── OCR Hán–Nôm ─────────────────────────────────────────────────────────────
+
+model OcrDocument {
+  id           String   @id @default(uuid()) @db.Uuid
+  sourceId     String   @db.Uuid
+  source       Source   @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  pageId       String?  @db.Uuid
+  page         SourcePage? @relation(fields: [pageId], references: [id], onDelete: SetNull)
+
+  // "han_nom_calligraphy" | "vi_modern_handwriting" | "vi_typed"
+  pipeline     String
+  modelVersion String
+
+  // Kết quả tổng hợp (transcript đầy đủ, Hán raw + phiên âm Hán Việt + dịch nghĩa)
+  rawHan          String?
+  transliteration String?   // Hán Việt: "Nguyễn Phúc tộc phả"
+  vietnamese      String?   // Dịch nghĩa Quốc Ngữ
+
+  meanConfidence  Float?
+  status          OcrStatus @default(PENDING)
+  startedAt       DateTime?
+  finishedAt      DateTime?
+  errorMessage    String?
+
+  createdAt    DateTime @default(now())
+
+  regions      OcrRegion[]
+
+  @@index([sourceId])
+  @@index([status])
+}
+
+enum OcrStatus {
+  PENDING
+  RUNNING
+  SUCCEEDED
+  FAILED
+  // Người duyệt đã xác nhận transcript đúng
+  REVIEWED
+}
+
+// Một vùng ký tự trong ảnh (bounding box) — để click highlight & người dùng sửa.
+model OcrRegion {
+  id          String   @id @default(uuid()) @db.Uuid
+  documentId  String   @db.Uuid
+  document    OcrDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  // Bounding box trong ảnh gốc
+  x           Int
+  y           Int
+  width       Int
+  height      Int
+
+  // Order đọc (top-to-bottom, right-to-left cho Hán cổ)
+  readOrder   Int
+
+  // Output OCR
+  textHan         String
+  textHanViet     String?  // phiên âm Hán Việt
+  textVietnamese  String?  // dịch nghĩa
+  confidence      Float
+
+  // Sửa thủ công bởi reviewer
+  reviewedText    String?
+  reviewedBy      String?  @db.Uuid
+  reviewedAt      DateTime?
+
+  @@index([documentId, readOrder])
+}
+
+// ─── Contributions (cháu con đóng góp) ───────────────────────────────────────
+
+model Contribution {
+  id          String   @id @default(uuid()) @db.Uuid
+  councilId   String   @db.Uuid
+  userId      String   @db.Uuid
+  user        User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  // "create_person" | "edit_person" | "add_marriage" | "add_photo" | "add_source"
+  kind        String
+  // Tham chiếu chính (vd. personId được sửa); nullable cho create_person
+  personId    String?  @db.Uuid
+  person      Person?  @relation(fields: [personId], references: [id], onDelete: SetNull)
+
+  // Payload JSON — sẽ apply sau khi duyệt
+  payload     Json
+  reason      String?
+
+  status      ContributionStatus @default(PENDING)
+  reviewedBy  String?  @db.Uuid
+  reviewedAt  DateTime?
+  reviewNote  String?
+
+  createdAt   DateTime @default(now())
+
+  @@index([councilId, status])
+  @@index([userId])
+}
+
+enum ContributionStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  MERGED       // Hệ thống tự merge sau khi approve
+}
+
+// ─── ConsentRecord (PDPD — NĐ 13/2023/NĐ-CP) ─────────────────────────────────
+
+model ConsentRecord {
+  id          String   @id @default(uuid()) @db.Uuid
+  councilId   String   @db.Uuid
+
+  // Loại đồng ý: "display_name", "display_photo", "display_dates", "publish_book"
+  scope       String[]
+  // Hình thức: "in_app_checkbox" | "paper_signed" | "ekyc_vneid"
+  method      String
+  // Bằng chứng (S3 key cho ảnh chữ ký giấy, hoặc audit hash)
+  evidenceS3Key String?
+
+  givenAt     DateTime @default(now())
+  // Bắt buộc có hạn hoặc xoá rõ ràng (PDPD Art. 11)
+  expiresAt   DateTime?
+  revokedAt   DateTime?
+  revokeReason String?
+
+  persons     Person[]
+
+  @@index([councilId])
+}
+
+// ─── Publication (đơn hàng in gia phả) ───────────────────────────────────────
+
+model Publication {
+  id          String   @id @default(uuid()) @db.Uuid
+  councilId   String   @db.Uuid
+  council     ClanCouncil @relation(fields: [councilId], references: [id], onDelete: Restrict)
+
+  title       String
+  // "deluxe_leather" | "standard_hardcover" | "softcover" | "a0_chart_only"
+  edition     String
+  copies      Int      @default(1)
+
+  // Snapshot dữ liệu tại thời điểm in (immutable)
+  snapshotS3Key  String?
+  pdfS3Key       String?
+  chartA0S3Key   String?
+
+  status      PublicationStatus @default(DRAFT)
+  // VND
+  amountVnd       Decimal? @db.Decimal(15, 0)
+  paidAt          DateTime?
+  printingPartner String?
+  shippedAt       DateTime?
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([councilId])
+}
+
+enum PublicationStatus {
+  DRAFT
+  REVIEWING
+  PAID
+  RENDERING
+  PRINTING
+  SHIPPED
+  DELIVERED
+  CANCELLED
+}
+
+// ─── Audit log (append-only) ─────────────────────────────────────────────────
+
+model AuditLog {
+  id          BigInt   @id @default(autoincrement())
+  councilId   String   @db.Uuid
+  council     ClanCouncil @relation(fields: [councilId], references: [id], onDelete: Cascade)
+
+  actorUserId String?  @db.Uuid
+  actorIp     String?
+
+  // "person.create" | "person.update" | "marriage.delete" | "contribution.approve" …
+  action      String
+  // Bảng + id chịu tác động
+  entityType  String
+  entityId    String
+  // Diff trước/sau
+  before      Json?
+  after       Json?
+
+  createdAt   DateTime @default(now())
+
+  @@index([councilId, createdAt])
+  @@index([entityType, entityId])
+}

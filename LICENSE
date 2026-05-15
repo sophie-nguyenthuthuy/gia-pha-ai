@@ -1,0 +1,30 @@
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+Copyright 2026 Gia Phả AI contributors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+────────────────────────────────────────────────────────────────────────────
+
+GIA PHẢ DATA EXCEPTION
+
+The Apache-2.0 license applies to the source code in this repository only.
+Genealogical data (gia phả) of any clan — names, dates, lineage relations,
+photos, audio recordings of elders, scanned clan books, gravestone rubbings,
+hoành phi / câu đối images — uploaded into a deployment of this software
+is NOT licensed under Apache-2.0. Such data is the property of the relevant
+clan council (hội đồng gia tộc) and the individuals concerned, and is
+subject to the data protection terms agreed between the clan council and the
+operator at deployment time, and to Nghị định 13/2023/NĐ-CP (PDPD).

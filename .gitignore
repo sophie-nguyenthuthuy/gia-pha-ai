@@ -1,0 +1,59 @@
+# Node
+node_modules/
+npm-debug.log*
+.pnpm-debug.log*
+.pnpm-store/
+
+# Builds
+dist/
+.next/
+.turbo/
+out/
+build/
+*.tsbuildinfo
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+htmlcov/
+.coverage
+.coverage.*
+
+# Env
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# IDE
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Secrets — gia phả là dữ liệu nhạy cảm
+*.pem
+*.key
+*.p12
+secrets/
+local-data/
+*.sqlite
+*.db
+
+# Generated
+packages/db/prisma/generated/
+apps/api/openapi.json
+
+# OCR scratch
+data/raw/
+data/intermediate/
+data/derived/
+models/
+*.ckpt
+*.onnx
+*.pt

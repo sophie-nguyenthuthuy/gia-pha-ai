@@ -1,0 +1,19 @@
+{
+  "name": "@giapha/shared",
+  "version": "0.1.0",
+  "private": true,
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "scripts": {
+    "lint": "echo \"(shared) no lint\"",
+    "typecheck": "tsc --noEmit",
+    "test": "echo \"(shared) no tests yet\""
+  },
+  "dependencies": {
+    "lunardate": "0.2.2",
+    "zod": "3.22.4"
+  },
+  "devDependencies": {
+    "typescript": "5.4.5"
+  }
+}

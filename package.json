@@ -1,0 +1,28 @@
+{
+  "name": "gia-pha-ai",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@9.0.0",
+  "engines": {
+    "node": ">=20.10.0"
+  },
+  "scripts": {
+    "dev": "turbo run dev --parallel",
+    "build": "turbo run build",
+    "lint": "turbo run lint",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "test:e2e": "turbo run test:e2e",
+    "db:migrate": "pnpm --filter @giapha/db prisma:migrate",
+    "db:seed": "pnpm --filter @giapha/db prisma:seed",
+    "db:generate": "pnpm --filter @giapha/db prisma:generate",
+    "db:studio": "pnpm --filter @giapha/db prisma:studio",
+    "format": "prettier --write \"**/*.{ts,tsx,md,json}\""
+  },
+  "devDependencies": {
+    "@types/node": "20.11.0",
+    "prettier": "3.2.5",
+    "turbo": "1.13.0",
+    "typescript": "5.4.5"
+  }
+}

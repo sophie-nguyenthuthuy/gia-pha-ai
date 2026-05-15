@@ -1,0 +1,13 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  /* Hán–Nôm chữ dọc cho viewer hoành phi câu đối */
+  .vertical-han {
+    writing-mode: vertical-rl;
+    text-orientation: upright;
+    font-family: theme('fontFamily.han');
+    letter-spacing: 0.15em;
+  }
+}

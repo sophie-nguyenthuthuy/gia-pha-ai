@@ -1,0 +1,31 @@
+{
+  "name": "@giapha/worker",
+  "version": "0.1.0",
+  "private": true,
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js",
+    "lint": "eslint \"src/**/*.ts\" --max-warnings 0",
+    "typecheck": "tsc --noEmit",
+    "test": "echo \"(worker) no tests yet\""
+  },
+  "dependencies": {
+    "@giapha/db": "workspace:*",
+    "@giapha/shared": "workspace:*",
+    "bullmq": "5.7.0",
+    "ioredis": "5.4.0",
+    "pino": "8.19.0",
+    "undici": "6.19.8",
+    "zod": "3.22.4"
+  },
+  "devDependencies": {
+    "@types/node": "20.11.0",
+    "@typescript-eslint/eslint-plugin": "7.0.0",
+    "@typescript-eslint/parser": "7.0.0",
+    "eslint": "8.57.0",
+    "tsx": "4.7.0",
+    "typescript": "5.4.5"
+  }
+}

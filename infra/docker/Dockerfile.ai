@@ -1,0 +1,23 @@
+# syntax=docker/dockerfile:1.6
+FROM python:3.11-slim AS base
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libgl1 libglib2.0-0 tini && \
+    rm -rf /var/lib/apt/lists/*
+
+FROM base AS build
+WORKDIR /app
+COPY apps/ai/pyproject.toml ./
+RUN pip install --upgrade pip wheel && \
+    pip install -e .
+
+FROM base AS runtime
+WORKDIR /app
+COPY --from=build /usr/local/lib/python3.11/site-packages /usr/local/lib/python3.11/site-packages
+COPY --from=build /usr/local/bin /usr/local/bin
+COPY apps/ai /app
+
+ENV PORT=8001
+EXPOSE 8001
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001"]
