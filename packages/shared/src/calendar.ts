@@ -2,10 +2,14 @@
 //
 // Sổ họ ghi "Tự Đức năm thứ 22, tháng Giêng, ngày 15". Chuỗi xử lý:
 //   1. reignYearToSolar("Tự Đức", 22)  →  1869 (năm âm lịch)
-//   2. lunarToSolar(1869, 1, 15)        →  Date(1869, 1, 25)
+//   2. lunarToSolar({year:1869,month:1,day:15})  →  Date(1869, 2, 25)
 //
-// Triển khai dùng `lunardate` (JS port của lunardate Python). Stub
-// fallback dưới đây trả về null cho năm trước 1900 nếu chưa cài thư viện.
+// Triển khai dùng `lunar-javascript` (HuiLin Yang). API:
+//   Solar.fromYmd(y, m, d).getLunar()
+//   Lunar.fromYmd(y, m, d).getSolar()
+// Tháng nhuận biểu diễn bằng số âm (vd. month = -4 = tháng tư nhuận).
+// Lazy-load qua try/catch để shared dùng được trong các env không bundle
+// thư viện (vd. test runner cô lập).
 
 export interface LunarDate {
   year: number;
@@ -14,34 +18,56 @@ export interface LunarDate {
   isLeapMonth?: boolean;
 }
 
-export function lunarToSolar(lunar: LunarDate): Date | null {
-  try {
-    // Lazy import để không bắt buộc cài lunardate khi build shared
-    const mod = require('lunardate') as {
-      Lunar: new (y: number, m: number, d: number, leap?: boolean) => { toSolarDate(): Date };
+interface LunarLib {
+  Lunar: {
+    fromYmd(y: number, m: number, d: number): {
+      getSolar(): { getYear(): number; getMonth(): number; getDay(): number };
     };
-    const d = new mod.Lunar(
-      lunar.year,
-      lunar.month,
-      lunar.day,
-      lunar.isLeapMonth ?? false,
-    ).toSolarDate();
-    return d;
+  };
+  Solar: {
+    fromYmd(y: number, m: number, d: number): {
+      getLunar(): { getYear(): number; getMonth(): number; getDay(): number };
+    };
+  };
+}
+
+function loadLib(): LunarLib | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    return require('lunar-javascript') as LunarLib;
+  } catch {
+    return null;
+  }
+}
+
+export function lunarToSolar(lunar: LunarDate): Date | null {
+  const lib = loadLib();
+  if (!lib) return null;
+  try {
+    const month = lunar.isLeapMonth ? -lunar.month : lunar.month;
+    const s = lib.Lunar.fromYmd(lunar.year, month, lunar.day).getSolar();
+    return new Date(s.getYear(), s.getMonth() - 1, s.getDay());
   } catch {
     return null;
   }
 }
 
 export function solarToLunar(solar: Date): LunarDate | null {
+  const lib = loadLib();
+  if (!lib) return null;
   try {
-    const mod = require('lunardate') as {
-      Solar: new (y: number, m: number, d: number) => {
-        toLunarDate(): { year: number; month: number; day: number; isLeapMonth: boolean };
-      };
+    const l = lib.Solar.fromYmd(
+      solar.getFullYear(),
+      solar.getMonth() + 1,
+      solar.getDate(),
+    ).getLunar();
+    const m = l.getMonth();
+    return {
+      year: l.getYear(),
+      month: Math.abs(m),
+      day: l.getDay(),
+      isLeapMonth: m < 0,
     };
-    const s = new mod.Solar(solar.getFullYear(), solar.getMonth() + 1, solar.getDate());
-    const l = s.toLunarDate();
-    return { year: l.year, month: l.month, day: l.day, isLeapMonth: l.isLeapMonth };
   } catch {
     return null;
   }

@@ -5,14 +5,17 @@ export async function api<T>(
   init: RequestInit & { token?: string } = {},
 ): Promise<T> {
   const { token, ...rest } = init;
+  // `cache: 'no-store'` là extension của Next.js trên RequestInit. tsc với
+  // lib DOM thuần chưa biết field này; cast object thay vì augment lib toàn
+  // cục để giữ scope hẹp.
+  const nextInit = { ...rest, cache: 'no-store' } as RequestInit;
   const res = await fetch(`${API_URL}${path}`, {
-    ...rest,
+    ...nextInit,
     headers: {
       'content-type': 'application/json',
       ...(token ? { authorization: `Bearer ${token}` } : {}),
       ...rest.headers,
     },
-    cache: 'no-store',
   });
   if (!res.ok) {
     const body = await res.text();

@@ -64,7 +64,6 @@ async function main() {
       deathDateSolar: new Date('1932-04-15'),
       deathCertainty: Certainty.PROBABLE,
       generation: 1,
-      lineagePath: '1' as unknown as never,
       titles: ['Cử nhân Hán học'],
       isLiving: false,
     },
@@ -92,7 +91,6 @@ async function main() {
       deathDateSolar: new Date('1968-11-03'),
       deathCertainty: Certainty.CONFIRMED,
       generation: 2,
-      lineagePath: '1.1' as unknown as never,
       isLiving: false,
     },
   });
@@ -112,10 +110,24 @@ async function main() {
       birthDateSolar: new Date('1925-02-20'),
       birthCertainty: Certainty.CONFIRMED,
       generation: 3,
-      lineagePath: '1.1.1' as unknown as never,
       isLiving: true,
     },
   });
+
+  // `lineagePath` (ltree) không được Prisma type sinh ra do là Unsupported,
+  // ta set qua $executeRawUnsafe sau khi insert.
+  await prisma.$executeRawUnsafe(
+    `UPDATE "Person" SET "lineagePath" = '1'::ltree WHERE id = $1::uuid`,
+    founder.id,
+  );
+  await prisma.$executeRawUnsafe(
+    `UPDATE "Person" SET "lineagePath" = '1.1'::ltree WHERE id = $1::uuid`,
+    son.id,
+  );
+  await prisma.$executeRawUnsafe(
+    `UPDATE "Person" SET "lineagePath" = '1.1.1'::ltree WHERE id = $1::uuid`,
+    grandson.id,
+  );
 
   await prisma.source.create({
     data: {

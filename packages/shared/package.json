@@ -10,7 +10,7 @@
     "test": "echo \"(shared) no tests yet\""
   },
   "dependencies": {
-    "lunardate": "0.2.2",
+    "lunar-javascript": "1.6.13",
     "zod": "3.22.4"
   },
   "devDependencies": {
