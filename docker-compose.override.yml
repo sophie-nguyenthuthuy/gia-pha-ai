@@ -1,0 +1,7 @@
+services:
+  postgres:
+    ports: !override
+      - '55451:5432'
+  redis:
+    ports: !override
+      - '56393:6379'
